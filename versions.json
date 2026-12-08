@@ -1,11 +1,19 @@
 {
   "schema": 1,
   "extension": "yantai-interface",
-  "latest": "0.2.12",
+  "latest": "0.2.13",
   "releases": [
     {
-      "version": "0.2.12",
+      "version": "0.2.13",
       "branch": "main",
+      "settings_schema": 1,
+      "minimum_client_version": "1.16.0",
+      "notes": "修复 TauriTavern (TT) 与移动端 WebView 打开顶部扩展设置页时界面闪烁、部分已收纳扩展项瞬间展开又迅速折叠的问题：移除扩展栏 display:contents 覆盖与 subtree 深度监听，改为实体折叠容器、最小位移单列合流、稳定扩展项标识与幂等样式同步，关闭或恢复原界面时无损归位。"
+    },
+    {
+      "version": "0.2.12",
+      "branch": "v0.2.12",
+      "commit": "ed73ca1d75372111ee8292fafc35e0da04a2bc5f",
       "settings_schema": 1,
       "minimum_client_version": "1.16.0",
       "notes": "修复 0.2.11 中 CSS :not() 选择器优先级过高导致手机端原生正则卡片标题被操作栏挤压隐藏的问题；同时完整保留柏宝箱、酒馆盒子分组折叠与标题显示修复。"

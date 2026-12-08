@@ -15,25 +15,55 @@ function unique(choices) {
   });
 }
 
-// Only the existing menus/settings are inspected. Chat content is never observed.
+function topLevelHeaders(element) {
+  const all = [...element.querySelectorAll('.inline-drawer-header')];
+  if (element.matches?.('.inline-drawer-header')) all.unshift(element);
+  if (!all.length) return [];
+  const top = all.filter(header => {
+    const content = header.closest?.('.inline-drawer-content');
+    return !content || !element.contains(content);
+  });
+  return top.length ? top : all;
+}
+
+// Only direct children of existing menus/settings are observed (never subtree:true).
+// Chat content and internal plugin re-renders are never observed.
 export function createInventory(get, update, host) {
-  let dead = false, queued = false, wand = [], extensions = [];
-  const watched = new Map(), hidden = new Map(), emptyWrappers = new Set();
-  const extensionLayout=createExtensionLayout(get,update);
+  let dead = false, queued = false, rafId = 0, refreshing = false, wand = [], extensions = [];
+  const watched = new Map(), slotWatchers = new Map(), hidden = new Map(), emptyWrappers = new Set();
+  const originScopes = new WeakMap(), stableMeta = new WeakMap();
+  const extensionLayout = createExtensionLayout(get, update);
   const offs = [];
-  function watch(root) {
+
+  function watchDirect(root) {
     if (!root || watched.has(root)) return;
     const observer = new MutationObserver(records => {
-      // Text counters, input changes and drawer animation attributes need no rescan.
-      if (records.some(r => [...r.addedNodes,...r.removedNodes].some(n => n.nodeType === 1))) schedule();
+      if (refreshing || dead) return;
+      if (records.some(r => [...r.addedNodes, ...r.removedNodes].some(n => n.nodeType === 1))) schedule();
     });
-    observer.observe(root,{childList:true,subtree:true}); watched.set(root,observer);
+    observer.observe(root, { childList: true, subtree: false });
+    watched.set(root, observer);
   }
+
+  function watchVacantSlot(slot) {
+    if (!slot || slotWatchers.has(slot)) return;
+    const observer = new MutationObserver(records => {
+      if (dead) return;
+      if (!records.some(r => [...r.addedNodes].some(n => n.nodeType === 1))) return;
+      observer.disconnect();
+      slotWatchers.delete(slot);
+      if (!refreshing) schedule();
+    });
+    observer.observe(slot, { childList: true, subtree: false });
+    slotWatchers.set(slot, observer);
+  }
+
   function readWand() {
     const root = document.getElementById('extensionsMenu'); if (!root) return [];
-    watch(root); const choices = [];
+    watchDirect(root); const choices = [];
     for (const outer of root.children) {
       if (outer.matches('script,style,hr,input,textarea,select')) continue;
+      if (outer.classList.contains('extension_container')) watchDirect(outer);
       const rows = outer.classList.contains('extension_container') ? [...outer.children] : [outer];
       for (const element of rows) {
         if (element.matches('script,style,hr,input,textarea,select') || !element.textContent.trim()) continue;
@@ -44,23 +74,80 @@ export function createInventory(get, update, host) {
     }
     return unique(choices);
   }
+
   function readExtensions() {
-    const choices = [];
-    for (const id of ['extensions_settings','extensions_settings2']) {
-      const root = document.getElementById(id); if (!root) continue; watch(root);
-      const candidates = [...root.children].filter(e => !e.classList.contains('yt-if-extension-group'));
-      for (const element of new Set(candidates)) {
+    const raw = [], seen = new Set();
+    const sources = [];
+    for (const id of ['extensions_settings', 'extensions_settings2']) {
+      const root = document.getElementById(id);
+      if (!root) continue;
+      watchDirect(root);
+      sources.push([root, id]);
+    }
+    const body = extensionLayout.getBody?.();
+    if (body?.isConnected) sources.push([body, 'extensions_settings']);
+
+    const usedKeys = new Set();
+    for (const [container, scopeId] of sources) {
+      for (const element of [...container.children]) {
+        if (!element || seen.has(element) || element.classList.contains('yt-if-extension-group') || element.classList.contains('yt-if-extras-row')) continue;
+        seen.add(element);
         if (element.id === 'yt-interface-settings') continue; // Recovery must stay reachable.
-        const headers = [...element.querySelectorAll('.inline-drawer-header')];
-        if (element.matches('.inline-drawer-header')) headers.unshift(element);
-        if (!headers.length) continue; // Unknown custom layouts are left intact.
-        const labels = headers.map(h=>text(h.querySelector('b,strong')?.textContent || h.textContent)).filter(Boolean);
-        const label = [...new Set(labels)].join(' / ');
-        if (label) choices.push({key:identity(element,label,id),label,element,root});
+        if (container !== body && !originScopes.has(element)) originScopes.set(element, scopeId);
+        const scope = originScopes.get(element) || scopeId;
+
+        const cached = stableMeta.get(element);
+        const headers = topLevelHeaders(element);
+        if (!headers.length) {
+          // Keep already-identified panels stable across transient framework re-renders
+          // so a folded extension never flashes open and immediately collapses back.
+          if (cached) {
+            usedKeys.add(cached.key);
+            raw.push({ element, scope, root: document.getElementById(scope) || container, cached });
+            continue;
+          }
+          if (element.classList.contains('extension_container') && !element.children.length) {
+            watchVacantSlot(element);
+          }
+          continue; // Unknown custom layouts are left intact.
+        }
+
+        if (slotWatchers.has(element)) {
+          slotWatchers.get(element).disconnect();
+          slotWatchers.delete(element);
+        }
+
+        const labels = headers.map(h => text(h.querySelector('b,strong')?.textContent || h.textContent)).filter(Boolean);
+        const label = [...new Set(labels)].join(' / ') || cached?.label || '';
+        if (!label) continue;
+        if (cached) {
+          usedKeys.add(cached.key);
+          raw.push({ element, scope, root: document.getElementById(scope) || container, cached, label });
+        } else {
+          raw.push({ element, scope, root: document.getElementById(scope) || container, cached: null, label });
+        }
       }
     }
-    return unique(choices);
+
+    const choices = [];
+    for (const item of raw) {
+      if (item.cached) {
+        const meta = { key: item.cached.key, label: item.label || item.cached.label };
+        stableMeta.set(item.element, meta);
+        choices.push({ key: meta.key, label: meta.label, element: item.element, root: item.root });
+        continue;
+      }
+      const base = identity(item.element, item.label, item.scope);
+      let key = base, suffix = 1;
+      while (usedKeys.has(key)) { suffix += 1; key = base + ':' + suffix; }
+      usedKeys.add(key);
+      const meta = { key, label: item.label };
+      stableMeta.set(item.element, meta);
+      choices.push({ key: meta.key, label: meta.label, element: item.element, root: item.root });
+    }
+    return choices;
   }
+
   function restoreWand() {
     for (const [e,hadClass] of hidden) {e.classList.remove('yt-if-menu-hidden');if(!hadClass&&!e.classList.length)e.removeAttribute('class');} hidden.clear();
     for (const e of emptyWrappers) e.classList.remove('yt-if-wand-empty'); emptyWrappers.clear();
@@ -79,26 +166,49 @@ export function createInventory(get, update, host) {
     }
   }
   function refresh() {
-    if (dead) return;
-    for (const [root,observer] of watched) if (!root.isConnected) { observer.disconnect(); watched.delete(root); }
-    wand = readWand(); extensions = readExtensions();
-    if(get().enabled && get().foldExtensions)rememberExtensionOrder(extensions,get,update);
-    extensions=sortExtensions(extensions,get().extensionOrder);
-    applyWand(); extensionLayout.apply(extensions);
-    // Discard only mutation records generated synchronously by our own regrouping.
-    for (const observer of watched.values()) observer.takeRecords();
+    if (dead || refreshing) return;
+    refreshing = true;
+    try {
+      for (const [root,observer] of watched) if (!root.isConnected) { observer.disconnect(); watched.delete(root); }
+      for (const [slot,observer] of slotWatchers) if (!slot.isConnected) { observer.disconnect(); slotWatchers.delete(slot); }
+      wand = readWand(); extensions = readExtensions();
+      if(get().enabled && get().foldExtensions)rememberExtensionOrder(extensions,get,update);
+      extensions=sortExtensions(extensions,get().extensionOrder);
+      applyWand(); extensionLayout.apply(extensions);
+      // Discard mutation records generated synchronously by our own regrouping.
+      for (const observer of watched.values()) observer.takeRecords();
+      for (const observer of slotWatchers.values()) observer.takeRecords();
+    } finally {
+      refreshing = false;
+    }
   }
   function schedule() {
-    if (queued || dead) return; queued = true;
-    queueMicrotask(()=>{queued=false;if(!dead)refresh();});
+    if (queued || dead || refreshing) return;
+    queued = true;
+    const run = () => { queued = false; rafId = 0; if (!dead) refresh(); };
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      rafId = globalThis.requestAnimationFrame(run);
+    } else {
+      queueMicrotask(run);
+    }
   }
-  function click(e) { if (e.target.closest?.('#extensionsMenuButton,#extensions-settings-button > .drawer-toggle')) schedule(); }
+  function click(e) {
+    if (e.target.closest?.('#extensionsMenuButton')) { schedule(); return; }
+    if (e.target.closest?.('#extensions-settings-button > .drawer-toggle')) {
+      const drawer = document.getElementById('rm_extensions_block');
+      if (!drawer?.classList?.contains('openDrawer')) schedule();
+    }
+  }
   document.addEventListener('click',click,true);
   offs.push(host.on('APP_READY',refresh));
   refresh();
   return {refresh,wandChoices:()=>wand,extensionChoices:()=>extensions,destroy(){
-    dead=true; document.removeEventListener('click',click,true); offs.forEach(off=>off());
+    dead=true;
+    if (rafId && typeof globalThis.cancelAnimationFrame === 'function') globalThis.cancelAnimationFrame(rafId);
+    rafId = 0; queued = false;
+    document.removeEventListener('click',click,true); offs.forEach(off=>off());
     for(const observer of watched.values())observer.disconnect(); watched.clear();
+    for(const observer of slotWatchers.values())observer.disconnect(); slotWatchers.clear();
     restoreWand(); extensionLayout.destroy();
   }};
 }

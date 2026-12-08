@@ -7,10 +7,20 @@ export const extensionStyles = `
 .extensions_block.yt-if-extension-layout,#rm_extensions_block.yt-if-extension-layout{
   display:flex!important;flex-direction:column!important;align-items:stretch!important;
 }
-.yt-if-extension-layout>.yt-if-extension-column{display:contents!important}
-.yt-if-extension-layout>.yt-if-extension-column>.yt-if-extension-row{
+.yt-if-extension-layout>.yt-if-extension-column{
+  display:flex!important;flex-direction:column!important;align-items:stretch!important;
   flex:0 0 auto!important;width:100%!important;max-width:100%!important;min-width:0!important;margin-inline:0!important;
 }
+.yt-if-extension-layout>.yt-if-extension-column-empty{display:none!important}
+.yt-if-extension-layout .yt-if-extension-row{
+  flex:0 0 auto!important;width:100%!important;max-width:100%!important;min-width:0!important;margin-inline:0!important;
+}
+.yt-if-extension-group{width:100%!important;max-width:100%!important;min-width:0!important;}
+.yt-if-extension-body{
+  display:flex!important;flex-direction:column!important;align-items:stretch!important;
+  width:100%!important;max-width:100%!important;min-width:0!important;
+}
+.yt-if-extension-body[hidden]{display:none!important}
 .yt-if-extension-layout>.yt-if-extension-prefix,.yt-if-extension-layout>.yt-if-extension-suffix{width:100%!important}
 .yt-if-extension-hidden,.yt-if-extension-vacant{display:none!important}
 .yt-if-extras-row #extensions_connect{width:auto!important;white-space:nowrap!important;min-width:3.5em;}
@@ -23,7 +33,7 @@ export const extensionStyles = `
   .yt-if-extension-layout > .yt-if-extension-column,
   .yt-if-extension-layout > .yt-if-extension-prefix,
   .yt-if-extension-layout > .yt-if-extension-suffix,
-  .yt-if-extension-layout > .yt-if-extension-column > .yt-if-extension-row{
+  .yt-if-extension-layout .yt-if-extension-row{
     width:100%!important;max-width:100%!important;min-width:0!important;
   }
   .yt-if-extension-layout #regex_container,
@@ -40,7 +50,7 @@ export const extensionStyles = `
   .yt-if-extension-layout #regex_container{
     display:block!important;overflow-x:hidden!important;
   }
-  .yt-if-extension-layout #regex_container .flex-container:not(.regex-script-label):not(.regex_script_buttons):not(.flexnowrap):not(.regex-script-container):where(:not(.flexFlowColumn):not(.bai-bai-regex-group-body):not(.bai-bai-regex-group-title):not(.regex_bulk_operations):not(.checkbox):not([hidden]):not(.displayNone)){
+  .yt-if-extension-layout #regex_container .flex-container:not(.regex-script-label):not(.regex_script_buttons):not(.flexnowrap):not(.regex-script-container):where(:not(.flexFlowColumn):not(.bai-bai-regex-group-body):not(.bai-bai-regex-group-title):not(.regex_bulk_operations):not(.checkbox):not([hidden]):not(.displayNone):not([style*="display: none"]):not([style*="display:none"])){
     display:flex!important;flex-wrap:wrap!important;align-items:stretch!important;gap:6px!important;
   }
   .yt-if-extension-layout #regex_container .regex-script-container{
@@ -127,103 +137,332 @@ export const extensionStyles = `
   .yt-if-extension-layout .inline-drawer-content{
     min-width:0!important;max-width:100%!important;overflow-x:hidden;padding-inline:10px!important;
   }
-  .yt-if-extension-layout > .yt-if-extension-column > .yt-if-extension-row{margin-block:3px!important;}
+  .yt-if-extension-layout > .yt-if-extension-column > .yt-if-extension-row,
+  .yt-if-extension-layout .yt-if-extension-body > .yt-if-extension-row{margin-block:3px!important;}
 }
 `;
 
-// Both original columns remain in place, including their children and delegated
-// listeners. CSS flattens them into one list; only our one shared header is added.
+const IGNORED_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'TEMPLATE']);
+
+function isIgnoredElement(element) {
+  return !element || IGNORED_TAGS.has(String(element.tagName || '').toUpperCase());
+}
+
+function isVacantContainer(element) {
+  return Boolean(
+    element?.classList?.contains?.('extension_container') &&
+    !element.children?.length &&
+    !String(element.textContent || '').trim(),
+  );
+}
+
+// Reorder/insert only nodes that are out of place so mounted panels, open drawers
+// and framework views (e.g. regex groups, Vue/React lists) are never detached.
+function syncChildren(container, desired) {
+  if (!container) return;
+  const desiredSet = new Set(desired);
+  const current = [...container.children].filter(child => desiredSet.has(child));
+  if (current.length === desired.length && current.every((child, i) => child === desired[i])) return;
+  let anchor = null;
+  for (let i = desired.length - 1; i >= 0; i -= 1) {
+    const target = desired[i];
+    if (!target) continue;
+    if (anchor === null) {
+      if (target.parentNode !== container) container.appendChild(target);
+    } else {
+      let alreadyBefore = false;
+      if (target.parentNode === container) {
+        let cursor = target.nextElementSibling;
+        while (cursor && !desiredSet.has(cursor)) cursor = cursor.nextElementSibling;
+        alreadyBefore = cursor === anchor;
+      }
+      if (!alreadyBefore) container.insertBefore(target, anchor);
+    }
+    anchor = target;
+  }
+}
+
+// Consolidate both columns into one real flex column plus a real collapsible body
+// without display:contents, avoiding WebKit/TauriTavern reflow flicker while keeping
+// every original DOM node's home parent and order recorded for lossless restore.
 export function createExtensionLayout(get,update) {
   const classes=createClassOwner(),styles=createStyleOwner();
-  let group=null,lastChoices=[];
-  function removeGroup(){group?.box.remove();group=null;}
-  function ensureGroup(root){
-    if(group?.box.parentElement===root)return group;
-    removeGroup();
-    const box=node('div',undefined,'yt-if-extension-group inline-drawer');box.id='yt-if-more-extensions';
-    const header=node('div',undefined,'inline-drawer-toggle inline-drawer-header yt-if-extension-header');
-    header.role='button';header.tabIndex=0;
-    const label=node('b'),icon=node('div');header.append(label,icon);box.append(header);root.prepend(box);
-    header.addEventListener('click',event=>{
-      event.preventDefault();event.stopImmediatePropagation();
-      update({extensionsExpanded:!get().extensionsExpanded},false);apply(lastChoices);
+  const origins=new WeakMap(),tracked=new Set(),knownExtras=new Set();
+  let group=null,lastChoices=[],originSeq=0;
+
+  function rememberNode(element, parentOverride) {
+    if (!element || element === group?.box || element === group?.body || isIgnoredElement(element)) return;
+    const parent = parentOverride || element.parentElement;
+    if (!parent || parent === group?.body) return;
+    if (!origins.has(element)) {
+      origins.set(element, { parent, seq: ++originSeq });
+      tracked.add(element);
+    }
+  }
+
+  function snapshotParent(parent, skip = null) {
+    if (!parent?.children) return;
+    for (const child of [...parent.children]) {
+      if (skip && skip.has(child)) continue;
+      rememberNode(child, parent);
+    }
+  }
+
+  function restoreNodes(nodes) {
+    const byParent = new Map();
+    for (const element of nodes) {
+      const origin = origins.get(element);
+      if (!origin?.parent?.isConnected) continue;
+      if (!element.isConnected) continue;
+      if (!byParent.has(origin.parent)) byParent.set(origin.parent, []);
+      byParent.get(origin.parent).push({ element, seq: origin.seq });
+    }
+    for (const [parent, list] of byParent) {
+      list.sort((a, b) => a.seq - b.seq);
+      const allForParent = [...tracked]
+        .filter(el => el.isConnected && origins.get(el)?.parent === parent)
+        .filter(el => el.parentElement === parent || list.some(item => item.element === el))
+        .sort((a, b) => (origins.get(a)?.seq || 0) - (origins.get(b)?.seq || 0));
+      syncChildren(parent, allForParent);
+    }
+  }
+
+  function restoreAll() {
+    restoreNodes(tracked);
+    group?.box.remove();
+    group = null;
+    classes.clear();
+    styles.clear();
+  }
+
+  function ensureGroup(root) {
+    if (group?.box.parentElement === root) return group;
+    if (group) {
+      // Preserve children already inside body before reattaching box.
+      root.prepend(group.box);
+      return group;
+    }
+    const box = node('div', undefined, 'yt-if-extension-group inline-drawer');
+    box.id = 'yt-if-more-extensions';
+    const header = node('div', undefined, 'inline-drawer-toggle inline-drawer-header yt-if-extension-header');
+    header.role = 'button';
+    header.tabIndex = 0;
+    const label = node('b'), icon = node('div');
+    header.append(label, icon);
+    const body = node('div', undefined, 'yt-if-extension-body');
+    body.id = 'yt-if-more-extensions-body';
+    body.hidden = true;
+    box.append(header, body);
+    root.prepend(box);
+    header.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      update({ extensionsExpanded: !get().extensionsExpanded }, false);
+      syncGroupVisibility();
     });
-    header.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();header.click();}});
-    group={box,header,label,icon};return group;
+    header.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        header.click();
+      }
+    });
+    group = { box, header, label, icon, body };
+    return group;
   }
-  function extrasRows(parent,roots){
-    function direct(node){
-      while(node && node.parentElement!==parent)node=node.parentElement;
-      return node && !roots.includes(node)?node:null;
+
+  function syncGroupVisibility() {
+    if (!group) return;
+    const expanded = !!get().extensionsExpanded;
+    if (group.body.hidden !== !expanded) group.body.hidden = !expanded;
+    const expandedStr = String(expanded);
+    if (group.header.getAttribute('aria-expanded') !== expandedStr) {
+      group.header.setAttribute('aria-expanded', expandedStr);
     }
-    const url=document.getElementById('extensions_url'),status=document.getElementById('extensions_status');
-    const connection=direct(url),heading=direct(status);
-    if(!connection || !heading)return [];
-    const rows=new Set([connection,heading]);
-    for(const id of ['extensions_api_key','extensions_connect','extensions_autoconnect']){
-      const row=direct(document.getElementById(id));if(row)rows.add(row);
-    }
-    const divider=heading.previousElementSibling;
-    if(divider?.tagName==='HR')rows.add(divider);
-    return [...parent.children].filter(e=>rows.has(e));
+    const iconClass = 'fa-solid inline-drawer-icon fa-circle-chevron-' + (expanded ? 'up up' : 'down down');
+    if (group.icon.className !== iconClass) group.icon.className = iconClass;
   }
-  function apply(choices){
-    lastChoices=choices;
-    const s=get(),wanted=new Map(),geometry=new Map();
-    const roots=['extensions_settings','extensions_settings2'].map(id=>document.getElementById(id)).filter(Boolean);
-    const parent=roots[0]?.parentElement;
-    const recognized=parent?.matches('.extensions_block,#rm_extensions_block') && roots.every(root=>root.parentElement===parent);
-    if(!s.enabled || !s.foldExtensions || !recognized){removeGroup();classes.clear();styles.clear();return;}
-    wantClass(wanted,parent,'yt-if-extension-layout');
-    // Inline geometry is deliberate: themes often use higher-specificity
-    // !important rules on these two IDs, defeating stylesheet-only ordering.
-    wantStyle(geometry,parent,{display:'flex','flex-direction':'column','align-items':'stretch'});
-    const selected=choices.filter(c=>c.element.isConnected && roots.includes(c.root) && s.foldedExtensions.includes(c.key));
-    const extras=s.foldExtras?extrasRows(parent,roots):[];
-    const count=selected.length+(extras.length?1:0);
-    if(count){
-      const current=ensureGroup(roots[0]);
-      const copy='更多扩展设置（'+count+'）';
-      if(current.label.textContent!==copy)current.label.textContent=copy;
-      current.header.setAttribute('aria-expanded',String(s.extensionsExpanded));
-      const ids=selected.map(c=>c.element.id).filter(Boolean);
-      if(extras.length)ids.push('extensions_status','extensions_url');
-      if(ids.length)current.header.setAttribute('aria-controls',ids.join(' '));else current.header.removeAttribute('aria-controls');
-      current.icon.className='fa-solid inline-drawer-icon fa-circle-chevron-'+(s.extensionsExpanded?'up up':'down down');
-    }else removeGroup();
-    let pastColumns=false;
-    for(const child of parent.children){
-      if(roots.includes(child)){pastColumns=true;continue;}
-      wantClass(wanted,child,pastColumns?'yt-if-extension-suffix':'yt-if-extension-prefix');
-      wantStyle(geometry,child,{order:pastColumns?'9000':'0',width:'100%'});
+
+  function extrasRows(parent, roots) {
+    const body = group?.body || null;
+    function direct(target) {
+      let cur = target;
+      while (cur && cur.parentElement !== parent && (!body || cur.parentElement !== body)) {
+        cur = cur.parentElement;
+      }
+      if (!cur || roots.includes(cur) || cur === group?.box) return null;
+      return cur;
     }
-    const entries=new Map(choices.map(c=>[c.element,c]));
-    for(const root of roots){
-      wantClass(wanted,root,'yt-if-extension-column');
-      wantStyle(geometry,root,{display:'contents'});
-      for(const element of root.children){
-        if(element.matches('script,style,link,template'))continue;
-        wantClass(wanted,element,'yt-if-extension-row');
-        const fallback={element,key:'id:'+element.id,label:element.querySelector('.inline-drawer-header')?.textContent.trim() || ''};
-        wantStyle(geometry,element,{order:String(extensionRank(entries.get(element)||fallback,s.extensionOrder)),flex:'0 0 auto',width:'100%','max-width':'100%','min-width':'0','margin-inline':'0'});
-        if(element===group?.box)wantStyle(geometry,element,{order:'100'});
-        if(element.classList.contains('extension_container') && !element.children.length && !element.textContent.trim()){
-          wantClass(wanted,element,'yt-if-extension-vacant');wantStyle(geometry,element,{display:'none'});
+    const url = document.getElementById('extensions_url'), status = document.getElementById('extensions_status');
+    const connection = direct(url), heading = direct(status);
+    if (!connection || !heading) {
+      return [...knownExtras]
+        .filter(e => e.isConnected)
+        .sort((a, b) => (origins.get(a)?.seq || 0) - (origins.get(b)?.seq || 0));
+    }
+    const rows = new Set([connection, heading]);
+    for (const id of ['extensions_api_key', 'extensions_connect', 'extensions_autoconnect']) {
+      const row = direct(document.getElementById(id));
+      if (row) rows.add(row);
+    }
+    const divider = heading.parentElement === parent ? heading.previousElementSibling : null;
+    if (divider?.tagName === 'HR' && !roots.includes(divider)) rows.add(divider);
+    for (const row of knownExtras) if (row.isConnected) rows.add(row);
+    for (const row of rows) {
+      rememberNode(row, origins.get(row)?.parent || parent);
+      knownExtras.add(row);
+    }
+    return [...rows]
+      .filter(e => e.isConnected)
+      .sort((a, b) => (origins.get(a)?.seq || 0) - (origins.get(b)?.seq || 0));
+  }
+
+  function apply(choices) {
+    lastChoices = choices;
+    const s = get(), wanted = new Map(), geometry = new Map();
+    const roots = ['extensions_settings', 'extensions_settings2']
+      .map(id => document.getElementById(id))
+      .filter(Boolean);
+    const parent = roots[0]?.parentElement;
+    const recognized = parent?.matches?.('.extensions_block,#rm_extensions_block') && roots.every(root => root.parentElement === parent);
+    if (!s.enabled || !s.foldExtensions || !recognized) {
+      restoreAll();
+      return;
+    }
+
+    const primary = roots[0];
+    const secondary = roots[1] || null;
+    const rootSet = new Set(roots);
+    snapshotParent(parent, rootSet);
+    for (const root of roots) snapshotParent(root, new Set(group ? [group.box] : []));
+
+    const extras = s.foldExtras ? extrasRows(parent, roots) : [];
+    if (!s.foldExtras && knownExtras.size) {
+      restoreNodes(knownExtras);
+    }
+    const extraSet = new Set(extras);
+
+    const validChoices = choices.filter(c => c.element?.isConnected && !extraSet.has(c.element));
+    const entries = new Map(validChoices.map(c => [c.element, c]));
+    const selected = validChoices.filter(c => s.foldedExtensions.includes(c.key));
+    const selectedSet = new Set(selected.map(c => c.element));
+
+    // Collect every non-vacant, non-ignored panel item from both columns & our body.
+    const pool = [];
+    const seen = new Set();
+    const collectFrom = container => {
+      if (!container?.children) return;
+      for (const element of [...container.children]) {
+        if (!element || seen.has(element) || element === group?.box || isIgnoredElement(element)) continue;
+        if (extraSet.has(element)) continue;
+        seen.add(element);
+        if (isVacantContainer(element)) {
+          wantClass(wanted, element, 'yt-if-extension-vacant');
+          continue;
         }
+        pool.push(element);
+      }
+    };
+    for (const root of roots) collectFrom(root);
+    if (group?.body) collectFrom(group.body);
+
+    const visibleItems = pool
+      .filter(el => !selectedSet.has(el))
+      .sort((a, b) => {
+        const fallbackA = { element: a, key: 'id:' + a.id, label: a.querySelector?.('.inline-drawer-header')?.textContent?.trim() || '' };
+        const fallbackB = { element: b, key: 'id:' + b.id, label: b.querySelector?.('.inline-drawer-header')?.textContent?.trim() || '' };
+        const rankDiff = extensionRank(entries.get(a) || fallbackA, s.extensionOrder) - extensionRank(entries.get(b) || fallbackB, s.extensionOrder);
+        if (rankDiff) return rankDiff;
+        return (origins.get(a)?.seq || 0) - (origins.get(b)?.seq || 0);
+      });
+
+    const count = selected.length + (extras.length ? 1 : 0);
+    if (count) {
+      const current = ensureGroup(primary);
+      const copy = '更多扩展设置（' + count + '）';
+      if (current.label.textContent !== copy) current.label.textContent = copy;
+      const ids = selected.map(c => c.element.id).filter(Boolean);
+      if (extras.length) ids.push('extensions_status', 'extensions_url');
+      if (ids.length) current.header.setAttribute('aria-controls', ids.join(' '));
+      else current.header.removeAttribute('aria-controls');
+      syncGroupVisibility();
+      syncChildren(current.body, [...selected.map(c => c.element), ...extras]);
+    } else if (group) {
+      // Move any leftover children out before removing the container.
+      syncChildren(primary, visibleItems);
+      if (knownExtras.size) restoreNodes(knownExtras);
+      if (group.body.children.length) restoreNodes([...group.body.children]);
+      group.box.remove();
+      group = null;
+    }
+
+    const desiredPrimary = group ? [group.box, ...visibleItems] : visibleItems;
+    syncChildren(primary, desiredPrimary);
+
+    // Apply layout classes and minimal container-level inline geometry (no display:contents,
+    // no per-row inline style writes that could fight WebView layout or third-party styles).
+    wantClass(wanted, parent, 'yt-if-extension-layout');
+    wantStyle(geometry, parent, { display: 'flex', 'flex-direction': 'column', 'align-items': 'stretch' });
+
+    let pastColumns = false;
+    for (const child of parent.children) {
+      if (rootSet.has(child)) { pastColumns = true; continue; }
+      if (isIgnoredElement(child)) continue;
+      wantClass(wanted, child, pastColumns ? 'yt-if-extension-suffix' : 'yt-if-extension-prefix');
+    }
+
+    wantClass(wanted, primary, 'yt-if-extension-column');
+    wantStyle(geometry, primary, {
+      display: 'flex',
+      'flex-direction': 'column',
+      'align-items': 'stretch',
+      flex: '0 0 auto',
+      width: '100%',
+      'max-width': '100%',
+      'min-width': '0px',
+    });
+
+    if (secondary) {
+      wantClass(wanted, secondary, 'yt-if-extension-column');
+      const hasRemainingVisible = [...secondary.children].some(el => !isIgnoredElement(el) && !isVacantContainer(el));
+      if (!hasRemainingVisible) {
+        wantClass(wanted, secondary, 'yt-if-extension-column-empty');
+        wantStyle(geometry, secondary, { display: 'none' });
+      } else {
+        wantStyle(geometry, secondary, {
+          display: 'flex',
+          'flex-direction': 'column',
+          'align-items': 'stretch',
+          flex: '0 0 auto',
+          width: '100%',
+          'max-width': '100%',
+          'min-width': '0px',
+        });
       }
     }
-    for(const [index,choice] of selected.entries()){
-      wantClass(wanted,choice.element,'yt-if-extension-folded');
-      wantStyle(geometry,choice.element,{order:String(200+index)});
-      if(!s.extensionsExpanded){wantClass(wanted,choice.element,'yt-if-extension-hidden');wantStyle(geometry,choice.element,{display:'none'});}
+
+    if (group) wantClass(wanted, group.box, 'yt-if-extension-row');
+    for (const element of visibleItems) wantClass(wanted, element, 'yt-if-extension-row');
+    for (const choice of selected) {
+      wantClass(wanted, choice.element, 'yt-if-extension-row');
+      wantClass(wanted, choice.element, 'yt-if-extension-folded');
     }
-    for(const [index,element] of extras.entries()){
-      wantClass(wanted,element,'yt-if-extras-row');
-      wantStyle(geometry,element,{order:String(1000+index)});
-      if(!s.extensionsExpanded){wantClass(wanted,element,'yt-if-extension-hidden');wantStyle(geometry,element,{display:'none'});}
+    for (const element of extras) {
+      wantClass(wanted, element, 'yt-if-extras-row');
     }
+
     classes.sync(wanted);
     styles.sync(geometry);
   }
-  return {apply,destroy(){removeGroup();classes.clear();styles.clear();lastChoices=[];}};
+
+  return {
+    apply,
+    getBody: () => group?.body || null,
+    destroy() {
+      restoreAll();
+      tracked.clear();
+      knownExtras.clear();
+      lastChoices = [];
+    },
+  };
 }

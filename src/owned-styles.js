@@ -23,11 +23,12 @@ export function createStyleOwner() {
       for(const [name,value] of properties){
         const current=element.style.getPropertyValue(name),priority=element.style.getPropertyPriority(name);
         let record=entry.properties.get(name);
+        if(record && record.requested===value && current===record.applied && priority===record.priority)continue;
         if(!record || current!==record.applied || priority!==record.priority){
-          record={original:current,originalPriority:priority};entry.properties.set(name,record);
+          record={original:current,originalPriority:priority,requested:null,applied:null,priority:null};entry.properties.set(name,record);
         }
         if(current!==value || priority!=='important')element.style.setProperty(name,value,'important');
-        record.applied=element.style.getPropertyValue(name);record.priority=element.style.getPropertyPriority(name);
+        record.requested=value;record.applied=element.style.getPropertyValue(name);record.priority=element.style.getPropertyPriority(name);
       }
     }
   }

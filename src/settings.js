@@ -7,7 +7,7 @@ export const TOP_LABELS = Object.freeze({
 export const MENU_CHOICES = Object.freeze([
   ['option_toggle_AN','作者注释'], ['option_toggle_CFG','CFG 缩放'],
   ['option_toggle_logprobs','Token 概率'], ['option_convert_to_group','转换为群聊'], ['option_impersonate','AI 帮答'],
-  ['option_continue', '续写'],['option_close_chat', '关闭聊天'],['option_new_bookmark', '保存检查点']
+  ['option_continue', '续写']
 ]);
 export const EXTENSION_DEFAULTS = Object.freeze(['assets_container','expressions_container','sd_container','tts_container','qr_container','translation_container','caption_container','summarize_container'].map(id=>'id:'+id));
 export const USER_SECTIONS = Object.freeze([
